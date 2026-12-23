@@ -9,7 +9,20 @@ fn main() -> Result<()> {
 }
 
 use rusqlite::{Connection, params};
-use serde_json::{Value, json};
+use serde_json::value::RawValue;
+
+#[derive(serde::Serialize)]
+struct Delivery<'a> {
+    id: i64,
+    from: &'a str,
+    payload: &'a RawValue,
+}
+
+fn payload(input: &str) -> Result<&RawValue> {
+    let value: &RawValue = serde_json::from_str(input)?;
+    ensure!(value.get().starts_with('{'), "expected JSON object");
+    Ok(value)
+}
 fn run(a: &[String]) -> Result<()> {
     route(&Connection::open("synapse.sqlite")?, a)
 }
@@ -27,11 +40,10 @@ fn route(c: &Connection, a: &[String]) -> Result<()> {
     match (a[0].as_str(), a.len()) {
         ("send", 4) => {
             ensure!(a[3].len() <= 65536, "64 KiB limit");
-            let v: Value = serde_json::from_str(&a[3])?;
-            ensure!(v.is_object(), "expected JSON object");
+            let v = payload(&a[3])?;
             c.execute(
                 "INSERT INTO mail(sender,dest,body) VALUES(?,?,?)",
-                params![a[1], a[2], v.to_string()],
+                params![a[1], a[2], v.get()],
             )?;
             println!("{}", c.last_insert_rowid())
         }
@@ -40,10 +52,17 @@ fn route(c: &Connection, a: &[String]) -> Result<()> {
                 c.prepare("SELECT id,sender,body FROM mail WHERE dest=? ORDER BY id LIMIT 50")?;
             let mut rows = stmt.query([&a[1]])?;
             while let Some(r) = rows.next()? {
-                println!(
-                    "{}",
-                    json!({"id":r.get::<_,i64>(0)?,"from":r.get::<_,String>(1)?,"payload":serde_json::from_str::<Value>(&r.get::<_,String>(2)?)?})
-                )
+                let sender: String = r.get(1)?;
+                let body: String = r.get(2)?;
+                // Valid JSON can only contain literal CR and LF outside strings.
+                // Keep escaped newlines in strings and emit one record per line.
+                let body = body.replace(['\r', '\n'], " ");
+                let delivery = Delivery {
+                    id: r.get(0)?,
+                    from: &sender,
+                    payload: payload(&body)?,
+                };
+                println!("{}", serde_json::to_string(&delivery)?);
             }
         }
         ("ack", 3) => ensure!(
