@@ -14,6 +14,15 @@ fn run(a: &[String]) -> Result<()> {
     route(&Connection::open("synapse.sqlite")?, a)
 }
 fn route(c: &Connection, a: &[String]) -> Result<()> {
+    c.busy_timeout(std::time::Duration::from_secs(5))?;
+    let names = if a[0] == "send" { 2 } else { 1 };
+    ensure!(
+        a.iter()
+            .skip(1)
+            .take(names)
+            .all(|x| !x.trim().is_empty() && x.len() <= 128 && !x.chars().any(char::is_control)),
+        "invalid mailbox name"
+    );
     c.execute_batch("CREATE TABLE IF NOT EXISTS mail(id INTEGER PRIMARY KEY AUTOINCREMENT,sender TEXT,dest TEXT,body TEXT);CREATE INDEX IF NOT EXISTS inbox ON mail(dest,id)")?;
     match (a[0].as_str(), a.len()) {
         ("send", 4) => {
@@ -63,4 +72,10 @@ fn delivery() {
     assert!(call("ack a 1").is_err());
     call("ack b 1").unwrap();
     assert!(call("ack b 1").is_err())
+}
+
+#[test]
+fn empty_recipient() {
+    let db = Connection::open_in_memory().unwrap();
+    assert!(route(&db, &["read".into(), " ".into()]).is_err());
 }
